@@ -1,0 +1,86 @@
+---
+- name: Fullstack App Deployment on WSL
+  hosts: localhost
+  connection: local
+  gather_facts: yes
+
+  vars:
+    # Path to your Kubernetes manifest (relative to this playbook)
+    k8s_manifest_path: "{{ playbook_dir }}/../k8s/fullstackdeployment.yaml"
+    frontend_nodeport: 30092
+    backend_nodeport: 30093
+
+  tasks:
+    - name: Gather system facts
+      ansible.builtin.setup:
+
+    - name: Ensure Docker service is running
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: yes
+
+    - name: Start Minikube (if not running)
+      shell: |
+        if ! minikube status 2>/dev/null | grep -q "Running"; then
+          echo "Starting Minikube using Docker driver..."
+          minikube start --driver=docker --memory=2000 --cpus=2
+        else
+          echo "Minikube already running."
+        fi
+      args:
+        executable: /bin/bash
+
+    - name: Ensure kubectl context is minikube
+      shell: |
+        if [ "$(kubectl config current-context 2>/dev/null)" != "minikube" ]; then
+          kubectl config use-context minikube
+        fi
+      args:
+        executable: /bin/bash
+
+    - name: Assert manifest file exists
+      ansible.builtin.stat:
+        path: "{{ k8s_manifest_path }}"
+      register: manifest_stat
+
+    - name: Fail if manifest is missing
+      ansible.builtin.fail:
+        msg: "Manifest not found at {{ k8s_manifest_path }}. Ensure file path is correct."
+      when: not manifest_stat.stat.exists
+
+    - name: Apply Kubernetes manifests
+      shell: kubectl apply -f "{{ k8s_manifest_path }}"
+      args:
+        executable: /bin/bash
+
+    - name: Wait for mysql-estore to be available
+      shell: kubectl rollout status deploy/mysql-estore --timeout=240s
+      args:
+        executable: /bin/bash
+
+    - name: Wait for backend-estore to be available
+      shell: kubectl rollout status deploy/backend-estore --timeout=240s
+      args:
+        executable: /bin/bash
+
+    - name: Wait for frontend-estore to be available
+      shell: kubectl rollout status deploy/frontend-estore --timeout=240s
+      args:
+        executable: /bin/bash
+
+    - name: Display all services
+      shell: kubectl get svc
+      register: svc_output
+      args:
+        executable: /bin/bash
+
+    - name: Print services table
+      debug:
+        msg: "{{ svc_output.stdout }}"
+
+    - name: Show access URLs
+      debug:
+        msg:
+          - "✅ Frontend: http://localhost:{{ frontend_nodeport }}/"
+          - "✅ Backend:  http://localhost:{{ backend_nodeport }}/"
